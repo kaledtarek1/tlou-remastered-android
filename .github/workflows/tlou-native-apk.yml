@@ -163,6 +163,7 @@ jobs:
       - name: Verify FPS sampling and resume behavior
         if: ${{ !contains(github.event.head_commit.message, '[native-only]') }}
         run: bash android/bionic/test_fps.sh
+      # This v3 identity is cached only after the first successful opted-in signing.
       - name: Restore TLOU signing identity
         if: ${{ !contains(github.event.head_commit.message, '[native-only]') }}
         uses: actions/cache/restore@v4
