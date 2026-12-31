@@ -129,9 +129,7 @@ public:
     }
 
 private:
-    /// Returns the bindings of the layout it made.
-    boost::container::small_vector<vk::DescriptorSetLayoutBinding, 32> BuildDescSetLayout(
-        bool preloading);
+    void BuildDescSetLayout(bool preloading);
 
 private:
     GraphicsPipelineKey key;
