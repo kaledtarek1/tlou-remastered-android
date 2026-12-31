@@ -130,10 +130,23 @@ aligned="$out/tlou-release-aligned.apk"
 apk="$root/out/release/TheLastOfUsRemastered-Android-v0.2.0-arm64.apk"
 "$android_tools/zipalign" -f -p 4 "$unsigned" "$aligned"
 key="$out/experimental-development.jks"
-# A different key would make updates impossible. Never regenerate a release key.
+# A new identity changes the APK signature. Allow it only when the workflow
+# explicitly opts in for a fresh-install build; never silently rotate a key.
 if [[ ! -s "$key" ]]; then
-  echo "ERROR: existing TLOU signing identity missing; refusing a differently signed APK" >&2
-  exit 8
+  if [[ "${TLOU_CREATE_NEW_SIGNING_KEY:-0}" != "1" ]]; then
+    echo "ERROR: existing TLOU signing identity missing; refusing a differently signed APK" >&2
+    exit 8
+  fi
+  command -v keytool >/dev/null || { echo "keytool is required to create the opted-in signing identity" >&2; exit 2; }
+  mkdir -p "$(dirname "$key")"
+  umask 077
+  keytool -genkeypair -noprompt -keystore "$key" -storetype JKS \
+    -storepass TLOU-Bionic-development -alias tlou-bionic \
+    -keypass TLOU-Bionic-development -keyalg RSA -keysize 2048 \
+    -validity 10000 \
+    -dname "CN=The Last of Us Remastered Android, OU=Community Build, O=Community, C=US"
+  chmod 600 "$key"
+  echo "Created a new TLOU signing identity; this APK requires a fresh install."
 fi
 "$android_tools/apksigner" sign --ks "$key" --ks-key-alias tlou-bionic \
   --ks-pass pass:TLOU-Bionic-development --key-pass pass:TLOU-Bionic-development \
