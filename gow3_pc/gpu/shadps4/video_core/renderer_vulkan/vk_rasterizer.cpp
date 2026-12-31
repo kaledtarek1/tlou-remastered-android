@@ -52,6 +52,7 @@
 #include "video_core/renderer_vulkan/tlou_debug_marker_gate.h"
 #include "shader_recompiler/backend/spirv/tlou_split_compute.h"
 #include "video_core/renderer_vulkan/vk_gpu_profiler.h"
+#include "video_core/renderer_vulkan/gow3_skinning.h"
 #include "gow3_threads.h"
 #include "video_core/renderer_vulkan/vk_runtime.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
@@ -216,6 +217,7 @@ Rasterizer::Rasterizer(const Instance& instance_, Scheduler& scheduler_, Runtime
         constant_ring = std::make_unique<ConstantRing>(instance, scheduler);
         draw_pipe = std::make_unique<DrawPipe>(&RunDrawPacket, this);
     }
+    skinning = Skinning::Create(instance, scheduler, runtime, buffer_cache, *this);
     // gow3: this thread joins the texture binding helper before it changes image state.
     runtime.SetImageAccessHook(&JoinBindHelper, this);
     scheduler.SetSubmitCallback([this](Vulkan::SubmitInfo& info) {
@@ -1727,6 +1729,14 @@ bool Rasterizer::PendingFilterHit(VAddr begin, VAddr end) const {
         if ((pending_filter[bit / 64] >> (bit % 64)) & 1) return true;
     }
     return false;
+}
+
+void Rasterizer::NoteShaderWrite(VAddr address, u64 size, u64 shader) {
+    (void)shader;
+    if (size) {
+        // ObtainBuffer(..., is_written=true) already tracks the GPU write in the page manager.
+        texture_cache.InvalidateMemoryFromGPU(address, size);
+    }
 }
 
 bool Rasterizer::NeedsComputeIndirectBufferDrain(VAddr address, u64 size) {

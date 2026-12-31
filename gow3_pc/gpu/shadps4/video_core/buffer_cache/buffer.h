@@ -115,6 +115,11 @@ struct Buffer {
         return buffer.bda_addr;
     }
 
+    /// Returns zero when this buffer was not created with device-address support.
+    [[nodiscard]] vk::DeviceAddress DeviceAddressOrZero() const noexcept {
+        return buffer.bda_addr;
+    }
+
     /// Makes host writes in provided range visible to the device.
     void Flush(u64 offset, u64 size);
 

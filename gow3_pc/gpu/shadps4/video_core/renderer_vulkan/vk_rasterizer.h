@@ -54,12 +54,20 @@ struct GpuWriteSite {
 
 class GraphicsPipeline;
 class Runtime;
+class Skinning;
 
 class Rasterizer {
 public:
     explicit Rasterizer(const Instance& instance, Scheduler& scheduler, Runtime& runtime,
                         AmdGpu::Liverpool* liverpool);
     ~Rasterizer();
+
+    /// Null when the device lacks the features required for native TLOU skinning.
+    [[nodiscard]] Skinning* GetSkinning() noexcept {
+        return skinning.get();
+    }
+    /// Invalidates image aliases after the native skinning shader writes guest memory.
+    void NoteShaderWrite(VAddr address, u64 size, u64 shader);
 
     [[nodiscard]] Runtime& GetRuntime() noexcept {
         return runtime;
@@ -407,6 +415,7 @@ private:
     u64 motion_geometry{};    ///< vertex-stream identity of the current direct draw
     bool gbuffer_draw = false;
     std::unique_ptr<TemporalUpscaler> upscaler; // gow3: FSR (docs/upscaler.md)
+    std::unique_ptr<Skinning> skinning;
     std::array<float, 2> draw_jitter{};         ///< viewport offset of the current draw, pixels
     std::array<float, 2> target_scale{1.0f, 1.0f}; ///< pass drawn into the upscaler's output-size images
     const bool host_markers_enabled;

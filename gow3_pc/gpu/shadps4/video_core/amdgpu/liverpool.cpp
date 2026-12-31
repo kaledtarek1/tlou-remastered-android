@@ -35,11 +35,13 @@
 #include "core/memory.h"
 #include "core/platform.h"
 #include "video_core/amdgpu/liverpool.h"
+#include "video_core/amdgpu/gow3_compute_release.h"
 #include "gow3_write_log.h"
 #include "video_core/amdgpu/pm4_cmds.h"
 #include "video_core/amdgpu/pm4_packet_checksum.h"
 #include "video_core/renderdoc.h"
 #include "video_core/renderer_vulkan/vk_rasterizer.h"
+#include "video_core/renderer_vulkan/gow3_skinning.h"
 #include "video_core/renderer_vulkan/tlou_compute_drain_policy.h"
 #include "video_core/renderer_vulkan/vk_runtime.h" // gow3: GOW3_READBACK_WAKE (scheduler)
 
@@ -1040,11 +1042,6 @@ void RunEventWriteEop(Vulkan::Rasterizer& rasterizer, const u8* data) {
 // dispatches handed to the draw recording thread (Rasterizer::RunInOrder) instead of draining
 // that thread first: a game may release after nearly every dispatch (~45k drains per second,
 // a third of the command thread's time with multithreaded rendering).
-struct ComputeRelease {
-    PM4CmdReleaseMem packet;
-    u32 pipe_id;
-};
-
 void RunComputeReleaseMem(Vulkan::Rasterizer& rasterizer, const u8* data) {
     alignas(ComputeRelease) u8 storage[sizeof(ComputeRelease)];
     std::memcpy(storage, data, sizeof(storage));
@@ -1402,6 +1399,13 @@ void Liverpool::NotePendingRelease(const PM4CmdReleaseMem& release) {
                             rasterizer->NotePendingGpuWrite(reinterpret_cast<VAddr>(address),
                                                             num_bytes);
                         });
+}
+
+void Liverpool::CommitSkinning() {
+    if (!rasterizer) return;
+    auto* const skinning = rasterizer->GetSkinning();
+    if (!skinning) return;
+    for (const auto& release : skinning->Commit()) NotePendingRelease(release.packet);
 }
 
 bool Liverpool::HasPendingWrite(VAddr address) {
@@ -2680,6 +2684,7 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
         VAddr indirect_addr;
     };
     boost::container::small_vector<IndirectPatch, 4> indirect_patches;
+    auto* const skinning = rasterizer ? rasterizer->GetSkinning() : nullptr;
 
     auto base_addr = reinterpret_cast<VAddr>(acb.data());
     size_t acb_size = acb.size_bytes();
@@ -2763,6 +2768,9 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
              (opcode == PM4ItOpcode::IndirectBuffer || opcode == PM4ItOpcode::WaitRegMem)) ||
             (opcode == PM4ItOpcode::IndirectBuffer && SkipIbDrain()) ||
             targeted_compute_wait;
+        if (skinning && skinning->Open() && opcode != PM4ItOpcode::Nop &&
+            opcode != PM4ItOpcode::SetShReg && opcode != PM4ItOpcode::DispatchDirect &&
+            opcode != PM4ItOpcode::ReleaseMem) CommitSkinning();
         const bool would_drain =
             rasterizer && opcode != PM4ItOpcode::Nop && opcode != PM4ItOpcode::SetShReg &&
             opcode != PM4ItOpcode::SetQueueReg && opcode != PM4ItOpcode::DispatchDirect &&
@@ -2975,6 +2983,11 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
             if (!rasterizer || (cs_program.dispatch_initiator & 1) == 0) {
                 break;
             }
+            if (skinning) {
+                bool taken = skinning->Add(cs_program);
+                if (!taken && skinning->Open()) { CommitSkinning(); taken = skinning->Add(cs_program); }
+                if (taken && !skinning->Verifying()) break;
+            }
             const auto cmd_address = reinterpret_cast<const void*>(header);
             rasterizer->ScopeMarker("asc[{}]:{}:DispatchDirect",
                                     fmt::make_format_args(vqid, cmd_address),
@@ -3107,6 +3120,10 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
             const auto* release_mem = reinterpret_cast<const PM4CmdReleaseMem*>(header);
             if (rasterizer) {
                 ComputeRelease release{.packet = *release_mem, .pipe_id = queue.pipe_id};
+                if (skinning && skinning->Open() && !skinning->Verifying()) {
+                    if (release_mem->data_sel.Value() != DataSelect::GdsMemStore) { skinning->AddRelease(release); break; }
+                    CommitSkinning();
+                }
                 if (rasterizer->RunInOrder(&RunComputeReleaseMem, &release, sizeof(release)) &&
                     release_mem->data_sel.Value() != DataSelect::GdsMemStore) {
                     NotePendingRelease(*release_mem);
@@ -3137,6 +3154,7 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
         }
     }
 
+    if (skinning && skinning->Open()) CommitSkinning();
     FIBER_EXIT;
 }
 
@@ -3243,6 +3261,13 @@ void Liverpool::SubmitAsc(u32 gnm_vqid, std::span<const u32> acb) {
     ++num_submits;
     work_retired = false;
     submit_cv.notify_one();
+}
+
+void RunComputeReleases(Vulkan::Rasterizer& rasterizer,
+                        std::span<const ComputeRelease> releases) {
+    for (const auto& release : releases) {
+        RunComputeReleaseMem(rasterizer, reinterpret_cast<const u8*>(&release));
+    }
 }
 
 } // namespace AmdGpu
