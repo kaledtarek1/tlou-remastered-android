@@ -54,9 +54,16 @@ class Release011(unittest.TestCase):
         self.assertIn("versionCode 200",build)
         self.assertIn("name: TLOU Bionic Full Native and APK",workflow)
         self.assertIn("tlou-ui-approval-log32-20261105",workflow)
-        self.assertIn("key: tlou-development-signing-v2",workflow)
+        # v0.2.0 explicitly opts into a new signing identity for a fresh install.
+        # The launcher-only v0.1.1 compatibility job retains its separate
+        # original-certificate check.
+        self.assertIn("TLOU_CREATE_NEW_SIGNING_KEY: '1'",workflow)
         self.assertIn("bash android/bionic/package_apk.sh",workflow)
-        self.assertIn("Restore signing identity used by existing installations",workflow)
+        self.assertNotIn("Restore signing identity used by existing installations",workflow)
+        packager=(ROOT/"android/bionic/package_apk.sh").read_text()
+        self.assertIn("TLOU_CREATE_NEW_SIGNING_KEY:-0",packager)
+        self.assertIn("keytool -genkeypair -noprompt",packager)
+        self.assertIn("this APK requires a fresh install",packager)
         self.assertIn("app:assembleRelease",workflow)
         self.assertNotIn("app:assembleDebug",workflow)
         self.assertIn("v0.2.0",(ROOT/"RELEASE_NOTES.md").read_text())
